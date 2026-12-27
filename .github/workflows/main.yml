@@ -5,6 +5,8 @@ jobs:
   build:
     runs-on: xcode-27
     timeout-minutes: 180
+    env:
+      PYTHONUNBUFFERED: '1'
     steps:
       - name: Kaynak kodu al
         uses: actions/checkout@v4
@@ -15,6 +17,47 @@ jobs:
       - name: 17.7 yamasini uygula
         run: |
           cat > /tmp/ios177.patch <<'ENCOREPATCH'
+          diff --git a/tweak/ios17/build_compat.py b/tweak/ios17/build_compat.py
+          index 5043d90..81b7f06 100644
+          --- a/tweak/ios17/build_compat.py
+          +++ b/tweak/ios17/build_compat.py
+          @@ -195,6 +195,15 @@ if tuple(map(int, VERSION.split('.'))) >= (17, 2):
+           STANDINS = ['_encore_async_stub', '_encore_async_fp_stub']
+           
+           
+          +# iOS 17.7 has what came with 17.4: it must not be there a second time.
+          +if VERSION == '17.7':
+          +    MODULES = [m for m in MODULES if m[0] not in ('MarketplaceKit', 'EncoreNfc17', 'EncoreNfcScene17')]
+          +    for given in (CSOURCES, ALWAYS): given.remove('../tweak/ios17/compat/WebCallback.m')
+          +    # The system has these two types; ours keep working under names of their own.
+          +    for source, name in (('contact-provider/Availability.swift', 'ContactProviderError'), ('missing/frameworks/AppShortcuts.swift', 'LimitedAvailabilityAppShortcuts')):
+          +        EDITS.setdefault(source, []).append((r'\b%s\b' % name, 'Encore' + name))
+          +
+          +
+           def defined_names(path):        # also those that only are another name of something the system has ("I")
+               lines = [l.split() for l in subprocess.check_output(['nm', '-g', path], text=True).splitlines()]
+               return [w[2] if len(w[0]) == 16 else w[1] for w in lines if len(w) > 1 and w[0] != 'U' and (len(w[0]) == 16 or w[0] == 'I')]
+          diff --git a/tweak/ios17/compat/WebCredentials17.m b/tweak/ios17/compat/WebCredentials17.m
+          index 01e8d4f..17fefd5 100644
+          --- a/tweak/ios17/compat/WebCredentials17.m
+          +++ b/tweak/ios17/compat/WebCredentials17.m
+          @@ -1,16 +1,6 @@
+           // ASAuthorizationWebBrowserPublicKeyCredentialManager (iOS 17.4), for browsers that offer the phone's passkeys: here always refused.
+           #import <Foundation/Foundation.h>
+           
+          -enum { Denied = 1 };
+          -__attribute__((objc_runtime_name("ASAuthorizationWebBrowserPublicKeyCredentialManager"))) @interface EncoreWebCredentials : NSObject
+          -@end
+          -@implementation EncoreWebCredentials
+          -+ (BOOL)isDeviceConfiguredForPasskeys { return NO; }
+          -- (NSInteger)authorizationStateForPlatformCredentials { return Denied; }
+          -- (void)requestAuthorizationForPublicKeyCredentials:(void (^)(NSInteger))done { dispatch_async(dispatch_get_main_queue(), ^{ done(Denied); }); }
+          -- (void)platformCredentialsForRelyingParty:(NSString *)party completionHandler:(void (^)(NSArray *))done { dispatch_async(dispatch_get_main_queue(), ^{ done(@[]); }); }
+          -@end
+          -
+           // ScrollTargetBehavior._updateEnvironment(_:context:), what SwiftUI does for a behaviour that has none of its own: nothing.
+           __attribute__((visibility("default"))) void encore_update_environment(void)
+               __asm__("_$s7SwiftUI20ScrollTargetBehaviorPAAE18_updateEnvironment_7contextyAA0G6ValuesVz_AA01_cdeG7ContextVtF");
           diff --git a/tweak/ios17/parts.py b/tweak/ios17/parts.py
           index 016bba9..ae14bc1 100644
           --- a/tweak/ios17/parts.py
@@ -156,7 +199,20 @@ jobs:
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
           df -h .
 
-      - name: Firmware onbelleklerini indir
+      - name: Referanslari onbellekten al
+        id: refs
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/ios17/sdk.txt
+            build/ios17/ref/17.7/tbds
+            build/ios17/ref/17.7/have.txt
+            build/ios17/ref/18.6/tbds
+            build/ios17/ref/18.6/have.txt
+          key: refs-21H16-18.6-v1
+
+      - name: Firmware onbelleklerinden referans cikar
+        if: steps.refs.outputs.cache-hit != 'true'
         run: |
           get() {
             out="$PWD/fw/$1"; mkdir -p "$out"; shift
@@ -165,19 +221,45 @@ jobs:
           }
           get 177 --device iPad7,6 --build 21H16
           get 186 --device iPad7,11 --version 18.6
-          df -h .
+          D177=$(dirname "$(find "$PWD/fw/177" -name dyld_shared_cache_arm64 | head -1)")
+          D186=$(dirname "$(find "$PWD/fw/186" -name dyld_shared_cache_arm64 | head -1)")
+          python3 tweak/ios17/reference.py 17.7 "$D177"
+          python3 tweak/ios17/reference.py 18.6 "$D186"
+          rm -rf fw
+
+      - name: Referanslari onbellege yaz
+        if: steps.refs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/ios17/sdk.txt
+            build/ios17/ref/17.7/tbds
+            build/ios17/ref/17.7/have.txt
+            build/ios17/ref/18.6/tbds
+            build/ios17/ref/18.6/have.txt
+          key: refs-21H16-18.6-v1
+
+      - name: Onceki derleme ciktisini al
+        uses: actions/cache/restore@v4
+        with:
+          path: build/ios17/ref/17.7/compat
+          key: compat-${{ github.run_id }}
+          restore-keys: compat-
 
       - name: Derle
         run: |
           set -o pipefail
-          D177=$(dirname "$(find "$PWD/fw/177" -name dyld_shared_cache_arm64 | head -1)")
-          D186=$(dirname "$(find "$PWD/fw/186" -name dyld_shared_cache_arm64 | head -1)")
           {
             bash scripts/modern/swiftrt/fetch_sources.sh
-            python3 tweak/ios17/reference.py 17.7 "$D177"
-            python3 tweak/ios17/reference.py 18.6 "$D186"
             python3 tweak/ios17/build_compat.py 17.7
           } 2>&1 | tee build-177.log
+
+      - name: Derleme ciktisini sakla
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: build/ios17/ref/17.7/compat
+          key: compat-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Paketi olustur
         run: |
@@ -199,3 +281,4 @@ jobs:
         with:
           name: encore-lite-ios177-deb
           path: build/port177/*.deb
+
