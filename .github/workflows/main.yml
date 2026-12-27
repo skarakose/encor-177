@@ -160,7 +160,8 @@ jobs:
         run: |
           get() {
             out="$PWD/fw/$1"; mkdir -p "$out"; shift
-            (cd "$out" && ipsw download ipsw -y "$@" && ipsw extract --dyld --dyld-arch arm64 *.ipsw && rm -f *.ipsw)
+            url=$(ipsw download ipsw --urls "$@" | grep -m1 '^https://.*\.ipsw')
+            (cd "$out" && ipsw extract --dyld --dyld-arch arm64 --remote "$url")
           }
           get 177 --device iPad7,6 --build 21H16
           get 186 --device iPad7,11 --version 18.6
