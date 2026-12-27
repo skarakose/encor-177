@@ -1,0 +1,200 @@
+name: encore-lite iPadOS 17.7 (deneme)
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 180
+    steps:
+      - name: Kaynak kodu al
+        uses: actions/checkout@v4
+        with:
+          repository: px86-dev/encore-lite
+          ref: 45d16b318bd9a456edacd2f6c94522c17086477b
+
+      - name: 17.7 yamasini uygula
+        run: |
+          cat > /tmp/ios177.patch <<'ENCOREPATCH'
+          diff --git a/tweak/ios17/parts.py b/tweak/ios17/parts.py
+          index 016bba9..ae14bc1 100644
+          --- a/tweak/ios17/parts.py
+          +++ b/tweak/ios17/parts.py
+          @@ -5,7 +5,7 @@ from pathlib import Path
+           
+           ROOT = Path(__file__).resolve().parents[2]
+           BUILD = ROOT / 'build/ios17'
+          -SYSTEMS = ('17.0', '17.1', '17.2', '17.3')
+          +SYSTEMS = ('17.7',)
+           NAMES = ('EncoreApps16.dylib', 'libswift_errno.dylib', 'libswift_stdio.dylib', 'libswift_signal.dylib')        # the first as the shims look for it
+           
+           
+          diff --git a/tweak/ios17/reference.py b/tweak/ios17/reference.py
+          index 3914e5b..b5d1072 100644
+          --- a/tweak/ios17/reference.py
+          +++ b/tweak/ios17/reference.py
+          @@ -45,7 +45,7 @@ def main():
+               if link.is_symlink(): link.unlink()
+               link.symlink_to(folder)
+               stubs.OUT, stubs.wanted = here / 'tbds', public
+          -    cache = folder / 'dyld_shared_cache_arm64e'
+          +    cache = next(c for c in (folder / 'dyld_shared_cache_arm64', folder / 'dyld_shared_cache_arm64e') if c.is_file())
+               sys.argv = ['x', '--cache', str(cache)]
+               stubs.main()
+               images = sorted(stubs.dsc.Cache(str(cache)).by_path)
+          diff --git a/tweak/ios17/system.h b/tweak/ios17/system.h
+          index da946f6..9384534 100644
+          --- a/tweak/ios17/system.h
+          +++ b/tweak/ios17/system.h
+          @@ -5,7 +5,7 @@ static const char *const kProvided17[] = {
+               "/usr/lib/EncoreApps16.dylib", "/usr/lib/swift/libswift_errno.dylib", "/usr/lib/swift/libswift_stdio.dylib", "/usr/lib/swift/libswift_signal.dylib",
+           };
+           static const ELSystem kSystem17 = {
+          -    .major = 17, .newestMinor = 3, .byMinor = true,
+          +    .major = 17, .newestMinor = 7, .byMinor = true,
+               .provided = kProvided17, .providedCount = sizeof kProvided17 / sizeof *kProvided17,
+               // The section iOS 17's Swift reads an app's own conformance lookups from (newerHooks in ../patcher/rewrite.cpp).
+               .runtimeHooks = "__swift59_hooks",
+          diff --git a/tweak/port177.py b/tweak/port177.py
+          new file mode 100644
+          index 0000000..260d3c5
+          --- /dev/null
+          +++ b/tweak/port177.py
+          @@ -0,0 +1,81 @@
+          +#!/usr/bin/env python3
+          +"""DENEYSEL: resmi rootless .deb paketini iPadOS 17.7 icin yeniden paketler.
+          +
+          +  port177.py <resmi dev.px86.encore-lite_..._iphoneos-arm64.deb>
+          +
+          +Once: reference.py 17.7 ve 18.6, build_compat.py 17.7.
+          +"""
+          +import hashlib
+          +import shutil
+          +import subprocess
+          +import sys
+          +from pathlib import Path
+          +
+          +import build                        # tweak/build.py
+          +from ios17 import parts
+          +
+          +ROOT = build.ROOT
+          +WORK = ROOT / 'build/port177'
+          +TREE = WORK / 'deb'
+          +ARCH = 'iphoneos-arm64'
+          +
+          +
+          +def main():
+          +    if len(sys.argv) != 2:
+          +        sys.exit(__doc__)
+          +    official = Path(sys.argv[1]).resolve()
+          +    shutil.rmtree(WORK, ignore_errors=True)
+          +    WORK.mkdir(parents=True)
+          +    build.run('dpkg-deb', '-R', official, TREE)
+          +
+          +    control = TREE / 'DEBIAN/control'
+          +    text = control.read_text()
+          +    fields = dict(l.split(': ', 1) for l in text.splitlines() if ': ' in l and l[0] != ' ')
+          +    source = (ROOT / 'tweak/package/control').read_text()
+          +    if 'Version: %s\n' % fields['Version'] not in source or fields['Architecture'] != ARCH:
+          +        sys.exit('paket surumu/mimarisi kaynakla uyusmuyor: %s %s' % (fields['Version'], fields['Architecture']))
+          +    jb = TREE / 'var/jb'
+          +
+          +    def put(source_file, name, mode):
+          +        out = jb / name
+          +        out.parent.mkdir(parents=True, exist_ok=True)
+          +        shutil.copy(source_file, out)
+          +        out.chmod(mode)
+          +
+          +    # 17.7 kitapliklari ve listeleri
+          +    for name, path in parts.programs(True).items():
+          +        put(path, name, 0o755)
+          +    for name, path in parts.texts(True).items():
+          +        put(path, name, 0o644)
+          +
+          +    # newestMinor derlenmis programlarin icinde: bunlar yeniden derlenmeli
+          +    put(build.device(build.PATCHER, ARCH + '/encore-patch', '-std=c++17', '-DENCORE_JAILBREAK=1',
+          +                     entitlements=build.HERE / 'patcher/entitlements.plist'), 'usr/bin/encore-patch', 0o755)
+          +    uikit = (*build.UIKIT, '-framework', 'QuartzCore')
+          +    for folder, name, more in (('installer', 'EncoreInstaller', ()), ('launch', 'EncoreLaunch', ()), ('store', 'EncoreStore', uikit)):
+          +        lib = build.device([build.HERE / folder / (name + '.m')], '%s/%s.dylib' % (ARCH, name), '-dynamiclib', '-install_name',
+          +                           '/var/jb/%s%s.dylib' % (build.TWEAKS, name), *more, architectures=('arm64', 'arm64e'))
+          +        put(lib, build.TWEAKS + name + '.dylib', 0o755)
+          +    build.run('bash', build.HERE / 'app/build_app.sh')
+          +    app = ROOT / 'build/app/EncoreLite.app'
+          +    for p in app.rglob('*'):
+          +        if p.is_file() and not p.name.startswith('._'):
+          +            put(p, 'Applications/EncoreLite.app/' + str(p.relative_to(app)), 0o755 if p.name == 'EncoreLite' else 0o644)
+          +
+          +    preinst = TREE / 'DEBIAN/preinst'
+          +    script = preinst.read_text()
+          +    if '23.[0-3].*' not in script:
+          +        sys.exit('preinst beklenen gibi degil')
+          +    preinst.write_text(script.replace('23.[0-3].*', '23.[0-36].*'))
+          +    version = fields['Version'] + '+ios177'
+          +    control.write_text(text.replace('Version: ' + fields['Version'], 'Version: ' + version))
+          +    (TREE / 'DEBIAN/md5sums').write_text(''.join(
+          +        '%s  %s\n' % (hashlib.md5(p.read_bytes()).hexdigest(), p.relative_to(TREE))
+          +        for p in sorted(TREE.rglob('*')) if p.is_file() and p.relative_to(TREE).parts[0] != 'DEBIAN'))
+          +    out = WORK / ('dev.px86.encore-lite_%s_%s.deb' % (version, ARCH))
+          +    build.run('dpkg-deb', '--root-owner-group', '-Zxz', '-b', TREE, out)
+          +    print(out)
+          +
+          +
+          +if __name__ == '__main__':
+          +    main()
+          ENCOREPATCH
+          git apply /tmp/ios177.patch
+          # betikler Command Line Tools'u zorluyor; burada Xcode 27 kullanilsin
+          sed -i '' '/CommandLineTools\/usr\/bin\/swiftc/d' tweak/ios17/mac_sdk.py
+
+      - name: Araclari kur
+        run: |
+          xcrun swiftc --version
+          xcrun --show-sdk-version
+          brew install ldid dpkg blacktop/tap/ipsw
+          python3 -m venv .venv
+          .venv/bin/pip install numpy
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          df -h .
+
+      - name: Firmware onbelleklerini indir
+        run: |
+          get() {
+            out="$PWD/fw/$1"; mkdir -p "$out"; shift
+            (cd "$out" && ipsw download ipsw -y "$@" && ipsw extract --dyld --dyld-arch arm64 *.ipsw && rm -f *.ipsw)
+          }
+          get 177 --device iPad7,6 --build 21H16
+          get 186 --device iPad7,11 --version 18.6
+          df -h .
+
+      - name: Derle
+        run: |
+          set -o pipefail
+          D177=$(dirname "$(find "$PWD/fw/177" -name dyld_shared_cache_arm64 | head -1)")
+          D186=$(dirname "$(find "$PWD/fw/186" -name dyld_shared_cache_arm64 | head -1)")
+          {
+            bash scripts/modern/swiftrt/fetch_sources.sh
+            python3 tweak/ios17/reference.py 17.7 "$D177"
+            python3 tweak/ios17/reference.py 18.6 "$D186"
+            python3 tweak/ios17/build_compat.py 17.7
+          } 2>&1 | tee build-177.log
+
+      - name: Paketi olustur
+        run: |
+          set -o pipefail
+          F=$(curl -fsS https://repo.px86.dev/Packages | awk '/^Filename:.*encore-lite.*iphoneos-arm64\.deb/ {print $2}' | tail -1)
+          curl -fLo official.deb "https://repo.px86.dev/$F"
+          python3 tweak/port177.py official.deb 2>&1 | tee package-177.log
+
+      - name: Loglari yukle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: loglar
+          path: '*-177.log'
+          if-no-files-found: ignore
+
+      - name: Paketi yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: encore-lite-ios177-deb
+          path: build/port177/*.deb
