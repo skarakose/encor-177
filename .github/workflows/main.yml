@@ -1,4 +1,4 @@
-name: encore-lite iPadOS 17.7 (deneysel)
+name: encore-lite 0.5.7 iPadOS 17.7 (deneysel)
 on: workflow_dispatch
 
 jobs:
@@ -51,10 +51,10 @@ jobs:
            }
            
           diff --git a/tweak/ios17/build_compat.py b/tweak/ios17/build_compat.py
-          index 5043d90..81b7f06 100644
+          index af1f2b4..6f7ccc0 100644
           --- a/tweak/ios17/build_compat.py
           +++ b/tweak/ios17/build_compat.py
-          @@ -195,6 +195,15 @@ if tuple(map(int, VERSION.split('.'))) >= (17, 2):
+          @@ -201,6 +201,15 @@ if tuple(map(int, VERSION.split('.'))) >= (17, 2):
            STANDINS = ['_encore_async_stub', '_encore_async_fp_stub']
            
            
@@ -132,10 +132,10 @@ jobs:
                .runtimeHooks = "__swift59_hooks",
           diff --git a/tweak/port177.py b/tweak/port177.py
           new file mode 100644
-          index 0000000..c59ad2b
+          index 0000000..9e5189b
           --- /dev/null
           +++ b/tweak/port177.py
-          @@ -0,0 +1,81 @@
+          @@ -0,0 +1,82 @@
           +#!/usr/bin/env python3
           +"""DENEYSEL: resmi rootless .deb paketini iPadOS 17.7 icin yeniden paketler.
           +
@@ -173,8 +173,6 @@ jobs:
           +    if 'Version: %s\n' % fields['Version'] not in source or fields['Architecture'] != ARCH:
           +        sys.exit('paket surumu/mimarisi kaynakla uyusmuyor: %s %s' % (fields['Version'], fields['Architecture']))
           +    jb = TREE / 'var/jb'
-          +    def version():
-          +       return next(line.split()[1] for line in (HERE / 'package/control').read_text().splitlines() if line.startswith('Version: '))
           +
           +    def put(source_file, name, mode):
           +        out = jb / name
@@ -191,8 +189,9 @@ jobs:
           +    # newestMinor derlenmis programlarin icinde: bunlar yeniden derlenmeli
           +    put(build.device(build.PATCHER, ARCH + '/encore-patch', '-std=c++17', '-DENCORE_JAILBREAK=1',
           +                     entitlements=build.HERE / 'patcher/entitlements.plist'), 'usr/bin/encore-patch', 0o755)
-          +    uikit = (*build.UIKIT, '-framework', 'QuartzCore', '-DENCORE_VERSION="%s"' % version())
-          +    for folder, name, more in (('installer', 'EncoreInstaller', ('-lsqlite3',)), ('launch', 'EncoreLaunch', ()), ('store', 'EncoreStore', uikit)):
+          +    uikit = (*build.UIKIT, '-framework', 'QuartzCore')
+          +    for folder, name, more in (('installer', 'EncoreInstaller', ('-lsqlite3',)), ('launch', 'EncoreLaunch', ()),
+          +                               ('store', 'EncoreStore', (*uikit, '-DENCORE_VERSION="%s"' % build.version()))):
           +        lib = build.device([build.HERE / folder / (name + '.m')], '%s/%s.dylib' % (ARCH, name), '-dynamiclib', '-install_name',
           +                           '/var/jb/%s%s.dylib' % (build.TWEAKS, name), *more, architectures=('arm64', 'arm64e'))
           +        put(lib, build.TWEAKS + name + '.dylib', 0o755)
@@ -278,8 +277,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: build/ios17/ref/17.7/compat
-          key: compat-${{ github.run_id }}
-          restore-keys: compat-
+          key: compat057-${{ github.run_id }}
+          restore-keys: compat057-
 
       - name: Derle
         run: |
@@ -298,12 +297,12 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: build/ios17/ref/17.7/compat
-          key: compat-${{ github.run_id }}-${{ github.run_attempt }}
+          key: compat057-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Paketi olustur
         run: |
           set -o pipefail
-          F=$(curl -fsS https://repo.px86.dev/Packages | awk '/^Filename:.*encore-lite.*iphoneos-arm64\.deb/ {print $2}' | tail -1)
+          F=$(curl -fsS https://repo.px86.dev/Packages | awk '/^Filename:.*encore-lite_0\.5\.7_iphoneos-arm64\.deb/ {print $2}' | tail -1)
           curl -fLo official.deb "https://repo.px86.dev/$F"
           python3 tweak/port177.py official.deb 2>&1 | tee package-177.log
 
@@ -320,3 +319,4 @@ jobs:
         with:
           name: encore-lite-ios177-deb
           path: build/port177/*.deb
+
