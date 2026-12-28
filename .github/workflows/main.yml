@@ -173,6 +173,8 @@ jobs:
           +    if 'Version: %s\n' % fields['Version'] not in source or fields['Architecture'] != ARCH:
           +        sys.exit('paket surumu/mimarisi kaynakla uyusmuyor: %s %s' % (fields['Version'], fields['Architecture']))
           +    jb = TREE / 'var/jb'
+          +    def version():
+          +       return next(line.split()[1] for line in (HERE / 'package/control').read_text().splitlines() if line.startswith('Version: '))
           +
           +    def put(source_file, name, mode):
           +        out = jb / name
@@ -189,8 +191,8 @@ jobs:
           +    # newestMinor derlenmis programlarin icinde: bunlar yeniden derlenmeli
           +    put(build.device(build.PATCHER, ARCH + '/encore-patch', '-std=c++17', '-DENCORE_JAILBREAK=1',
           +                     entitlements=build.HERE / 'patcher/entitlements.plist'), 'usr/bin/encore-patch', 0o755)
-          +    uikit = (*build.UIKIT, '-framework', 'QuartzCore')
-          +    for folder, name, more in (('installer', 'EncoreInstaller', ()), ('launch', 'EncoreLaunch', ()), ('store', 'EncoreStore', uikit)):
+          +    uikit = (*build.UIKIT, '-framework', 'QuartzCore', '-DENCORE_VERSION="%s"' % version())
+          +    for folder, name, more in (('installer', 'EncoreInstaller', ('-lsqlite3',)), ('launch', 'EncoreLaunch', ()), ('store', 'EncoreStore', uikit)):
           +        lib = build.device([build.HERE / folder / (name + '.m')], '%s/%s.dylib' % (ARCH, name), '-dynamiclib', '-install_name',
           +                           '/var/jb/%s%s.dylib' % (build.TWEAKS, name), *more, architectures=('arm64', 'arm64e'))
           +        put(lib, build.TWEAKS + name + '.dylib', 0o755)
