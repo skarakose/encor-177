@@ -1,4 +1,4 @@
-name: encore-lite iPadOS 17.7 (deneme)
+name: encore-lite iPadOS 17.7 (deneysel)
 on: workflow_dispatch
 
 jobs:
@@ -17,6 +17,39 @@ jobs:
       - name: 17.7 yamasini uygula
         run: |
           cat > /tmp/ios177.patch <<'ENCOREPATCH'
+          diff --git a/shims/missing/swiftui/SmallTypes.swift b/shims/missing/swiftui/SmallTypes.swift
+          index 00c7da9..fb8ce48 100644
+          --- a/shims/missing/swiftui/SmallTypes.swift
+          +++ b/shims/missing/swiftui/SmallTypes.swift
+          @@ -241,9 +241,15 @@ private struct EncoreAnything<Content>: View {
+               let content: Content
+               var body: Never { fatalError() }
+           }
+          +// The SDK's public initializers of ForEach are inlined and ask #available(iOS 26) before calling create. This library is
+          +// compiled with availability checks off, so calling one from here comes back to create for ever. The old initializer, by name:
+          +@_silgen_name("$s7SwiftUI7ForEachVA2A4ViewR0_rlE_2id7contentACyxq_q0_Gx_s7KeyPathCy7ElementQzq_Gq0_AKctcfC")
+          +private func encoreForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>(
+          +    _ data: __owned Data, _ id: __owned KeyPath<Data.Element, ID>, _ content: __owned @escaping (Data.Element) -> Content) -> ForEach<Data, ID, Content>
+          +
+           extension ForEach {
+               fileprivate static func made(_ data: Data, _ id: KeyPath<Data.Element, ID>, _ content: @escaping (Data.Element) -> Content) -> Self {
+          -        let made = ForEach<Data, ID, EncoreAnything<Content>>(data, id: id) { EncoreAnything(content: content($0)) }
+          +        let made: ForEach<Data, ID, EncoreAnything<Content>> = encoreForEach(data, id, { EncoreAnything(content: content($0)) })
+                   return withUnsafePointer(to: made) { UnsafeRawPointer($0).assumingMemoryBound(to: Self.self).pointee }
+               }
+               public static func create(_ data: Data, id: KeyPath<Data.Element, ID>, content: @escaping (Data.Element) -> Content) -> ForEach<Data, ID, Content> {
+          @@ -258,9 +264,8 @@ extension ForEach where Data == Range<Int>, ID == Int {
+           }
+           extension SwiftUI.Section {
+               public static func create(isExpanded: Binding<Bool>? = nil, content: Content, header: Parent, footer: Footer) -> SwiftUI.Section<Parent, Content, Footer> {
+          -        let made = SwiftUI.Section<EncoreAnything<Parent>, EncoreAnything<Content>, EncoreAnything<Footer>>(
+          -            content: { EncoreAnything(content: content) }, header: { EncoreAnything(content: header) }, footer: { EncoreAnything(content: footer) })
+          -        return withUnsafePointer(to: made) { UnsafeRawPointer($0).assumingMemoryBound(to: SwiftUI.Section<Parent, Content, Footer>.self).pointee }
+          +        // The same trap: Section's initializer would call this again. This is what it does itself on iOS 17.
+          +        unsafeBitCast((header, content, footer, isExpanded), to: SwiftUI.Section<Parent, Content, Footer>.self)
+               }
+           }
+           
           diff --git a/tweak/ios17/build_compat.py b/tweak/ios17/build_compat.py
           index 5043d90..81b7f06 100644
           --- a/tweak/ios17/build_compat.py
@@ -99,7 +132,7 @@ jobs:
                .runtimeHooks = "__swift59_hooks",
           diff --git a/tweak/port177.py b/tweak/port177.py
           new file mode 100644
-          index 0000000..260d3c5
+          index 0000000..c59ad2b
           --- /dev/null
           +++ b/tweak/port177.py
           @@ -0,0 +1,81 @@
@@ -172,7 +205,7 @@ jobs:
           +    if '23.[0-3].*' not in script:
           +        sys.exit('preinst beklenen gibi degil')
           +    preinst.write_text(script.replace('23.[0-3].*', '23.[0-36].*'))
-          +    version = fields['Version'] + '+ios177'
+          +    version = fields['Version'] + '+ios177.2'
           +    control.write_text(text.replace('Version: ' + fields['Version'], 'Version: ' + version))
           +    (TREE / 'DEBIAN/md5sums').write_text(''.join(
           +        '%s  %s\n' % (hashlib.md5(p.read_bytes()).hexdigest(), p.relative_to(TREE))
@@ -253,6 +286,10 @@ jobs:
             bash scripts/modern/swiftrt/fetch_sources.sh
             python3 tweak/ios17/build_compat.py 17.7
           } 2>&1 | tee build-177.log
+          # ForEach/Section duzeltmesi ayiklanip atilmis olmasin
+          if grep -E '^SmallTypes: .*(encoreForEach|func made|func create)' build/ios17/ref/17.7/compat/EncoreSwiftUIMissing/log; then
+            echo "HATA: ForEach/Section duzeltmesi derlenmedi"; exit 1
+          fi
 
       - name: Derleme ciktisini sakla
         if: always()
@@ -281,4 +318,3 @@ jobs:
         with:
           name: encore-lite-ios177-deb
           path: build/port177/*.deb
-
