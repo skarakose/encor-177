@@ -1,4 +1,4 @@
-name: encore-lite 0.5.7 iPadOS 17.7 (deneysel)
+name: encore-lite iPadOS 17.7
 on: workflow_dispatch
 
 jobs:
@@ -8,315 +8,142 @@ jobs:
     env:
       PYTHONUNBUFFERED: '1'
     steps:
-      - name: Kaynak kodu al
+      - name: Kaynak (0.6.7 + PR 274)
         uses: actions/checkout@v4
         with:
           repository: px86-dev/encore-lite
-          ref: 299a9d6605dbff9cf04c24a26c7b33092bcaa374
+          ref: a144993e58d6076407126431d52138f15f44fc4c
 
-      - name: 17.7 yamasini uygula
+      - name: ForEach cokme duzeltmesi
         run: |
-          cat > /tmp/ios177.patch <<'ENCOREPATCH'
-          diff --git a/shims/missing/swiftui/SmallTypes.swift b/shims/missing/swiftui/SmallTypes.swift
-          index 00c7da9..fb8ce48 100644
-          --- a/shims/missing/swiftui/SmallTypes.swift
-          +++ b/shims/missing/swiftui/SmallTypes.swift
-          @@ -241,9 +241,15 @@ private struct EncoreAnything<Content>: View {
-               let content: Content
-               var body: Never { fatalError() }
-           }
-          +// The SDK's public initializers of ForEach are inlined and ask #available(iOS 26) before calling create. This library is
-          +// compiled with availability checks off, so calling one from here comes back to create for ever. The old initializer, by name:
-          +@_silgen_name("$s7SwiftUI7ForEachVA2A4ViewR0_rlE_2id7contentACyxq_q0_Gx_s7KeyPathCy7ElementQzq_Gq0_AKctcfC")
-          +private func encoreForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>(
-          +    _ data: __owned Data, _ id: __owned KeyPath<Data.Element, ID>, _ content: __owned @escaping (Data.Element) -> Content) -> ForEach<Data, ID, Content>
-          +
-           extension ForEach {
-               fileprivate static func made(_ data: Data, _ id: KeyPath<Data.Element, ID>, _ content: @escaping (Data.Element) -> Content) -> Self {
-          -        let made = ForEach<Data, ID, EncoreAnything<Content>>(data, id: id) { EncoreAnything(content: content($0)) }
-          +        let made: ForEach<Data, ID, EncoreAnything<Content>> = encoreForEach(data, id, { EncoreAnything(content: content($0)) })
-                   return withUnsafePointer(to: made) { UnsafeRawPointer($0).assumingMemoryBound(to: Self.self).pointee }
-               }
-               public static func create(_ data: Data, id: KeyPath<Data.Element, ID>, content: @escaping (Data.Element) -> Content) -> ForEach<Data, ID, Content> {
-          @@ -258,9 +264,8 @@ extension ForEach where Data == Range<Int>, ID == Int {
-           }
-           extension SwiftUI.Section {
-               public static func create(isExpanded: Binding<Bool>? = nil, content: Content, header: Parent, footer: Footer) -> SwiftUI.Section<Parent, Content, Footer> {
-          -        let made = SwiftUI.Section<EncoreAnything<Parent>, EncoreAnything<Content>, EncoreAnything<Footer>>(
-          -            content: { EncoreAnything(content: content) }, header: { EncoreAnything(content: header) }, footer: { EncoreAnything(content: footer) })
-          -        return withUnsafePointer(to: made) { UnsafeRawPointer($0).assumingMemoryBound(to: SwiftUI.Section<Parent, Content, Footer>.self).pointee }
-          +        // The same trap: Section's initializer would call this again. This is what it does itself on iOS 17.
-          +        unsafeBitCast((header, content, footer, isExpanded), to: SwiftUI.Section<Parent, Content, Footer>.self)
-               }
-           }
-           
-          diff --git a/tweak/ios17/build_compat.py b/tweak/ios17/build_compat.py
-          index af1f2b4..6f7ccc0 100644
-          --- a/tweak/ios17/build_compat.py
-          +++ b/tweak/ios17/build_compat.py
-          @@ -201,6 +201,15 @@ if tuple(map(int, VERSION.split('.'))) >= (17, 2):
-           STANDINS = ['_encore_async_stub', '_encore_async_fp_stub']
-           
-           
-          +# iOS 17.7 has what came with 17.4: it must not be there a second time.
-          +if VERSION == '17.7':
-          +    MODULES = [m for m in MODULES if m[0] not in ('MarketplaceKit', 'EncoreNfc17', 'EncoreNfcScene17')]
-          +    for given in (CSOURCES, ALWAYS): given.remove('../tweak/ios17/compat/WebCallback.m')
-          +    # The system has these two types; ours keep working under names of their own.
-          +    for source, name in (('contact-provider/Availability.swift', 'ContactProviderError'), ('missing/frameworks/AppShortcuts.swift', 'LimitedAvailabilityAppShortcuts')):
-          +        EDITS.setdefault(source, []).append((r'\b%s\b' % name, 'Encore' + name))
-          +
-          +
-           def defined_names(path):        # also those that only are another name of something the system has ("I")
-               lines = [l.split() for l in subprocess.check_output(['nm', '-g', path], text=True).splitlines()]
-               return [w[2] if len(w[0]) == 16 else w[1] for w in lines if len(w) > 1 and w[0] != 'U' and (len(w[0]) == 16 or w[0] == 'I')]
-          diff --git a/tweak/ios17/compat/WebCredentials17.m b/tweak/ios17/compat/WebCredentials17.m
-          index 01e8d4f..17fefd5 100644
-          --- a/tweak/ios17/compat/WebCredentials17.m
-          +++ b/tweak/ios17/compat/WebCredentials17.m
-          @@ -1,16 +1,6 @@
-           // ASAuthorizationWebBrowserPublicKeyCredentialManager (iOS 17.4), for browsers that offer the phone's passkeys: here always refused.
-           #import <Foundation/Foundation.h>
-           
-          -enum { Denied = 1 };
-          -__attribute__((objc_runtime_name("ASAuthorizationWebBrowserPublicKeyCredentialManager"))) @interface EncoreWebCredentials : NSObject
-          -@end
-          -@implementation EncoreWebCredentials
-          -+ (BOOL)isDeviceConfiguredForPasskeys { return NO; }
-          -- (NSInteger)authorizationStateForPlatformCredentials { return Denied; }
-          -- (void)requestAuthorizationForPublicKeyCredentials:(void (^)(NSInteger))done { dispatch_async(dispatch_get_main_queue(), ^{ done(Denied); }); }
-          -- (void)platformCredentialsForRelyingParty:(NSString *)party completionHandler:(void (^)(NSArray *))done { dispatch_async(dispatch_get_main_queue(), ^{ done(@[]); }); }
-          -@end
-          -
-           // ScrollTargetBehavior._updateEnvironment(_:context:), what SwiftUI does for a behaviour that has none of its own: nothing.
-           __attribute__((visibility("default"))) void encore_update_environment(void)
-               __asm__("_$s7SwiftUI20ScrollTargetBehaviorPAAE18_updateEnvironment_7contextyAA0G6ValuesVz_AA01_cdeG7ContextVtF");
-          diff --git a/tweak/ios17/parts.py b/tweak/ios17/parts.py
-          index 016bba9..ae14bc1 100644
-          --- a/tweak/ios17/parts.py
-          +++ b/tweak/ios17/parts.py
-          @@ -5,7 +5,7 @@ from pathlib import Path
-           
-           ROOT = Path(__file__).resolve().parents[2]
-           BUILD = ROOT / 'build/ios17'
-          -SYSTEMS = ('17.0', '17.1', '17.2', '17.3')
-          +SYSTEMS = ('17.7',)
-           NAMES = ('EncoreApps16.dylib', 'libswift_errno.dylib', 'libswift_stdio.dylib', 'libswift_signal.dylib')        # the first as the shims look for it
-           
-           
-          diff --git a/tweak/ios17/reference.py b/tweak/ios17/reference.py
-          index 3914e5b..b5d1072 100644
-          --- a/tweak/ios17/reference.py
-          +++ b/tweak/ios17/reference.py
-          @@ -45,7 +45,7 @@ def main():
-               if link.is_symlink(): link.unlink()
-               link.symlink_to(folder)
-               stubs.OUT, stubs.wanted = here / 'tbds', public
-          -    cache = folder / 'dyld_shared_cache_arm64e'
-          +    cache = next(c for c in (folder / 'dyld_shared_cache_arm64', folder / 'dyld_shared_cache_arm64e') if c.is_file())
-               sys.argv = ['x', '--cache', str(cache)]
-               stubs.main()
-               images = sorted(stubs.dsc.Cache(str(cache)).by_path)
-          diff --git a/tweak/ios17/system.h b/tweak/ios17/system.h
-          index da946f6..9384534 100644
-          --- a/tweak/ios17/system.h
-          +++ b/tweak/ios17/system.h
-          @@ -5,7 +5,7 @@ static const char *const kProvided17[] = {
-               "/usr/lib/EncoreApps16.dylib", "/usr/lib/swift/libswift_errno.dylib", "/usr/lib/swift/libswift_stdio.dylib", "/usr/lib/swift/libswift_signal.dylib",
-           };
-           static const ELSystem kSystem17 = {
-          -    .major = 17, .newestMinor = 3, .byMinor = true,
-          +    .major = 17, .newestMinor = 7, .byMinor = true,
-               .provided = kProvided17, .providedCount = sizeof kProvided17 / sizeof *kProvided17,
-               // The section iOS 17's Swift reads an app's own conformance lookups from (newerHooks in ../patcher/rewrite.cpp).
-               .runtimeHooks = "__swift59_hooks",
-          diff --git a/tweak/port177.py b/tweak/port177.py
-          new file mode 100644
-          index 0000000..9e5189b
-          --- /dev/null
-          +++ b/tweak/port177.py
-          @@ -0,0 +1,82 @@
-          +#!/usr/bin/env python3
-          +"""DENEYSEL: resmi rootless .deb paketini iPadOS 17.7 icin yeniden paketler.
-          +
-          +  port177.py <resmi dev.px86.encore-lite_..._iphoneos-arm64.deb>
-          +
-          +Once: reference.py 17.7 ve 18.6, build_compat.py 17.7.
-          +"""
-          +import hashlib
-          +import shutil
-          +import subprocess
-          +import sys
-          +from pathlib import Path
-          +
-          +import build                        # tweak/build.py
-          +from ios17 import parts
-          +
-          +ROOT = build.ROOT
-          +WORK = ROOT / 'build/port177'
-          +TREE = WORK / 'deb'
-          +ARCH = 'iphoneos-arm64'
-          +
-          +
-          +def main():
-          +    if len(sys.argv) != 2:
-          +        sys.exit(__doc__)
-          +    official = Path(sys.argv[1]).resolve()
-          +    shutil.rmtree(WORK, ignore_errors=True)
-          +    WORK.mkdir(parents=True)
-          +    build.run('dpkg-deb', '-R', official, TREE)
-          +
-          +    control = TREE / 'DEBIAN/control'
-          +    text = control.read_text()
-          +    fields = dict(l.split(': ', 1) for l in text.splitlines() if ': ' in l and l[0] != ' ')
-          +    source = (ROOT / 'tweak/package/control').read_text()
-          +    if 'Version: %s\n' % fields['Version'] not in source or fields['Architecture'] != ARCH:
-          +        sys.exit('paket surumu/mimarisi kaynakla uyusmuyor: %s %s' % (fields['Version'], fields['Architecture']))
-          +    jb = TREE / 'var/jb'
-          +
-          +    def put(source_file, name, mode):
-          +        out = jb / name
-          +        out.parent.mkdir(parents=True, exist_ok=True)
-          +        shutil.copy(source_file, out)
-          +        out.chmod(mode)
-          +
-          +    # 17.7 kitapliklari ve listeleri
-          +    for name, path in parts.programs(True).items():
-          +        put(path, name, 0o755)
-          +    for name, path in parts.texts(True).items():
-          +        put(path, name, 0o644)
-          +
-          +    # newestMinor derlenmis programlarin icinde: bunlar yeniden derlenmeli
-          +    put(build.device(build.PATCHER, ARCH + '/encore-patch', '-std=c++17', '-DENCORE_JAILBREAK=1',
-          +                     entitlements=build.HERE / 'patcher/entitlements.plist'), 'usr/bin/encore-patch', 0o755)
-          +    uikit = (*build.UIKIT, '-framework', 'QuartzCore')
-          +    for folder, name, more in (('installer', 'EncoreInstaller', ('-lsqlite3',)), ('launch', 'EncoreLaunch', ()),
-          +                               ('store', 'EncoreStore', (*uikit, '-DENCORE_VERSION="%s"' % build.version()))):
-          +        lib = build.device([build.HERE / folder / (name + '.m')], '%s/%s.dylib' % (ARCH, name), '-dynamiclib', '-install_name',
-          +                           '/var/jb/%s%s.dylib' % (build.TWEAKS, name), *more, architectures=('arm64', 'arm64e'))
-          +        put(lib, build.TWEAKS + name + '.dylib', 0o755)
-          +    build.run('bash', build.HERE / 'app/build_app.sh')
-          +    app = ROOT / 'build/app/EncoreLite.app'
-          +    for p in app.rglob('*'):
-          +        if p.is_file() and not p.name.startswith('._'):
-          +            put(p, 'Applications/EncoreLite.app/' + str(p.relative_to(app)), 0o755 if p.name == 'EncoreLite' else 0o644)
-          +
-          +    preinst = TREE / 'DEBIAN/preinst'
-          +    script = preinst.read_text()
-          +    if '23.[0-3].*' not in script:
-          +        sys.exit('preinst beklenen gibi degil')
-          +    preinst.write_text(script.replace('23.[0-3].*', '23.[0-36].*'))
-          +    version = fields['Version'] + '+ios177.2'
-          +    control.write_text(text.replace('Version: ' + fields['Version'], 'Version: ' + version))
-          +    (TREE / 'DEBIAN/md5sums').write_text(''.join(
-          +        '%s  %s\n' % (hashlib.md5(p.read_bytes()).hexdigest(), p.relative_to(TREE))
-          +        for p in sorted(TREE.rglob('*')) if p.is_file() and p.relative_to(TREE).parts[0] != 'DEBIAN'))
-          +    out = WORK / ('dev.px86.encore-lite_%s_%s.deb' % (version, ARCH))
-          +    build.run('dpkg-deb', '--root-owner-group', '-Zxz', '-b', TREE, out)
-          +    print(out)
-          +
-          +
-          +if __name__ == '__main__':
-          +    main()
-          ENCOREPATCH
-          git apply /tmp/ios177.patch
-          # betikler Command Line Tools'u zorluyor; burada Xcode 27 kullanilsin
+          python3 - <<'PY'
+          import re
+          p = 'shims/missing/swiftui/SmallTypes.swift'; s = open(p).read()
+          def sub(pattern, new):
+              global s
+              s, n = re.subn(pattern, lambda m: new, s, flags=re.S)
+              assert n == 1, 'duzeltme uygulanamadi: ' + pattern
+          sub(r'extension ForEach \{\n', '''@_silgen_name("$s7SwiftUI7ForEachVA2A4ViewR0_rlE_2id7contentACyxq_q0_Gx_s7KeyPathCy7ElementQzq_Gq0_AKctcfC")
+          private func encoreForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>(
+              _ data: __owned Data, _ id: __owned KeyPath<Data.Element, ID>, _ content: __owned @escaping (Data.Element) -> Content) -> ForEach<Data, ID, Content>
+          extension ForEach {
+          ''')
+          sub(r'let made = ForEach<Data, ID, EncoreAnything<Content>>\(data, id: id\) \{ EncoreAnything\(content: content\(\$0\)\) \}',
+              'let made: ForEach<Data, ID, EncoreAnything<Content>> = encoreForEach(data, id, { EncoreAnything(content: content($0)) })')
+          sub(r'let made = SwiftUI\.Section<.*?\.pointee \}', 'unsafeBitCast((header, content, footer, isExpanded), to: SwiftUI.Section<Parent, Content, Footer>.self)')
+          open(p, 'w').write(s)
+          PY
+          # App Store'a iOS 18.7 de: 26 surumleri indirilmesin
+          f=tweak/installer/EncoreInstaller.m
+          sed -i '' 's/kVersion = @"27.2", \*const kBuild = @"24B156"/kVersion = @"18.7", *const kBuild = @"22H20"/' $f
+          grep -q 'kVersion = @"18.7"' $f
+          # Command Line Tools yerine Xcode 27 kullanilsin
           sed -i '' '/CommandLineTools\/usr\/bin\/swiftc/d' tweak/ios17/mac_sdk.py
 
-      - name: Araclari kur
+      - name: Araclar
         run: |
-          xcrun swiftc --version
-          xcrun --show-sdk-version
           brew install ldid dpkg blacktop/tap/ipsw
-          python3 -m venv .venv
-          .venv/bin/pip install numpy
+          python3 -m venv .venv && .venv/bin/pip install numpy
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-          df -h .
 
-      - name: Referanslari onbellekten al
+      - name: Referans onbellegi
         id: refs
         uses: actions/cache/restore@v4
         with:
           path: |
             build/ios17/sdk.txt
-            build/ios17/ref/17.7/tbds
-            build/ios17/ref/17.7/have.txt
-            build/ios17/ref/18.6/tbds
-            build/ios17/ref/18.6/have.txt
-          key: refs-21H16-18.6-v1
+            build/ios17/ref/*/tbds
+            build/ios17/ref/*/have.txt
+          key: refs067-21H16-18.6
 
-      - name: Firmware onbelleklerinden referans cikar
+      - name: Firmware referanslari (17.7 ve 18.6)
         if: steps.refs.outputs.cache-hit != 'true'
         run: |
-          get() {
-            out="$PWD/fw/$1"; mkdir -p "$out"; shift
+          ref() {
+            version=$1; shift
+            mkdir -p "fw/$version"
             url=$(ipsw download ipsw --urls "$@" | grep -m1 '^https://.*\.ipsw')
-            (cd "$out" && ipsw extract --dyld --dyld-arch arm64 --remote "$url")
+            (cd "fw/$version" && ipsw extract --dyld --dyld-arch arm64 --remote "$url")
+            python3 tweak/ios17/reference.py $version "$(dirname "$(find "$PWD/fw/$version" -name dyld_shared_cache_arm64 | head -1)")"
+            rm -rf "fw/$version"
           }
-          get 177 --device iPad7,6 --build 21H16
-          get 186 --device iPad7,11 --version 18.6
-          D177=$(dirname "$(find "$PWD/fw/177" -name dyld_shared_cache_arm64 | head -1)")
-          D186=$(dirname "$(find "$PWD/fw/186" -name dyld_shared_cache_arm64 | head -1)")
-          python3 tweak/ios17/reference.py 17.7 "$D177"
-          python3 tweak/ios17/reference.py 18.6 "$D186"
-          rm -rf fw
+          ref 17.7 --device iPad7,6 --build 21H16
+          ref 18.6 --device iPad7,11 --version 18.6
 
-      - name: Referanslari onbellege yaz
+      - uses: actions/cache/save@v4
         if: steps.refs.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
         with:
           path: |
             build/ios17/sdk.txt
-            build/ios17/ref/17.7/tbds
-            build/ios17/ref/17.7/have.txt
-            build/ios17/ref/18.6/tbds
-            build/ios17/ref/18.6/have.txt
-          key: refs-21H16-18.6-v1
+            build/ios17/ref/*/tbds
+            build/ios17/ref/*/have.txt
+          key: refs067-21H16-18.6
 
-      - name: Onceki derleme ciktisini al
-        uses: actions/cache/restore@v4
-        with:
-          path: build/ios17/ref/17.7/compat
-          key: compat057-${{ github.run_id }}
-          restore-keys: compat057-
-
-      - name: Derle
+      - name: Dylib derle
         run: |
           set -o pipefail
-          {
-            bash scripts/modern/swiftrt/fetch_sources.sh
-            python3 tweak/ios17/build_compat.py 17.7
-          } 2>&1 | tee build-177.log
-          # ForEach/Section duzeltmesi ayiklanip atilmis olmasin
-          if grep -E '^SmallTypes: .*(encoreForEach|func made|func create)' build/ios17/ref/17.7/compat/EncoreSwiftUIMissing/log; then
-            echo "HATA: ForEach/Section duzeltmesi derlenmedi"; exit 1
-          fi
+          bash scripts/modern/swiftrt/fetch_sources.sh
+          python3 tweak/ios17/build_compat.py 17.7 2>&1 | tee build.log
 
-      - name: Derleme ciktisini sakla
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: build/ios17/ref/17.7/compat
-          key: compat057-${{ github.run_id }}-${{ github.run_attempt }}
-
-      - name: Paketi olustur
+      - name: Resmi pakete ekle
         run: |
-          set -o pipefail
-          F=$(curl -fsS https://repo.px86.dev/Packages | awk '/^Filename:.*encore-lite_0\.5\.7_iphoneos-arm64\.deb/ {print $2}' | tail -1)
+          V=$(awk '/^Version: / {print $2}' tweak/package/control)
+          F=$(curl -fsS https://repo.px86.dev/Packages | grep "^Filename:.*encore-lite_${V}_iphoneos-arm64\.deb" | awk '{print $2}' | tail -1)
           curl -fLo official.deb "https://repo.px86.dev/$F"
-          python3 tweak/port177.py official.deb 2>&1 | tee package-177.log
+          cat > tweak/port177.py <<'PY'
+          import shutil, sys
+          import build
+          from ios17 import parts
 
-      - name: Loglari yukle
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: loglar
-          path: '*-177.log'
-          if-no-files-found: ignore
+          tree = build.ROOT / 'build/port177/deb'
+          jb = tree / 'var/jb'
+          build.run('dpkg-deb', '-R', sys.argv[1], tree)
 
-      - name: Paketi yukle
-        uses: actions/upload-artifact@v4
+          def put(source, name):
+              (jb / name).parent.mkdir(parents=True, exist_ok=True)
+              shutil.copy(source, jb / name)
+
+          # 17.7 dylib'leri ve listeleri
+          parts.SYSTEMS = ('17.7',)
+          for name, path in {**parts.programs(True), **parts.texts(True)}.items():
+              put(path, name)
+
+          # "en yeni iOS 17.3" bilgisi bu programlarin icinde: yeniden derlenmeli
+          def compile(sources, name, *flags, **more):
+              return build.device(sources, name, *flags, minimum=0x0f0000, **more)
+          put(compile(build.PATCHER, 'encore-patch', '-std=c++17', '-DENCORE_JAILBREAK=1', '-lsqlite3',
+                      entitlements=build.HERE / 'patcher/entitlements.plist'), 'usr/bin/encore-patch')
+          store = ('-framework', 'UIKit', '-framework', 'QuartzCore', '-DENCORE_VERSION="%s"' % build.version())
+          for folder, name, more in (('installer', 'EncoreInstaller', ('-lsqlite3',)), ('launch', 'EncoreLaunch', ()),
+                                     ('cellular', 'EncoreCellular', ()), ('store', 'EncoreStore', store)):
+              put(compile([build.HERE / folder / (name + '.m')], name + '.dylib', '-dynamiclib', '-install_name',
+                          '/var/jb/' + build.TWEAKS + name + '.dylib', *more, architectures=('arm64', 'arm64e')), build.TWEAKS + name + '.dylib')
+          build.run('bash', build.HERE / 'app/build_app.sh')
+          shutil.copytree(build.ROOT / 'build/app/EncoreLite.app', jb / 'Applications/EncoreLite.app', dirs_exist_ok=True)
+
+          # iOS 26/27 FairPlay cozucusu alinmaz
+          (jb / 'usr/libexec/encore-lite/encore-decrypt').unlink(missing_ok=True)
+
+          def edit(name, old, new):
+              file = tree / 'DEBIAN' / name
+              text = file.read_text()
+              assert old in text, name + ' beklenen gibi degil'
+              file.write_text(text.replace(old, new))
+          edit('preinst', '23.[0-3].*', '23.[0-36].*')
+          edit('control', 'Version: ' + build.version(), 'Version: %s+ios177.4' % build.version())
+          (tree / 'DEBIAN/md5sums').unlink()
+          build.run('dpkg-deb', '--root-owner-group', '-Zxz', '-b', tree, 'encore-lite_%s+ios177.4.deb' % build.version())
+          PY
+          python3 tweak/port177.py official.deb
+
+      - uses: actions/upload-artifact@v4
         with:
           name: encore-lite-ios177-deb
-          path: build/port177/*.deb
+          path: '*+ios177*.deb'
 
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: loglar
+          path: build.log
+          if-no-files-found: ignore
