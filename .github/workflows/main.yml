@@ -97,6 +97,7 @@ jobs:
 
           tree = build.ROOT / 'build/port177/deb'
           jb = tree / 'var/jb'
+          tree.parent.mkdir(parents=True, exist_ok=True)
           build.run('dpkg-deb', '-R', sys.argv[1], tree)
 
           def put(source, name):
@@ -131,7 +132,7 @@ jobs:
               file.write_text(text.replace(old, new))
           edit('preinst', '23.[0-3].*', '23.[0-36].*')
           edit('control', 'Version: ' + build.version(), 'Version: %s+ios177.4' % build.version())
-          (tree / 'DEBIAN/md5sums').unlink()
+          (tree / 'DEBIAN/md5sums').unlink(missing_ok=True)
           build.run('dpkg-deb', '--root-owner-group', '-Zxz', '-b', tree, 'encore-lite_%s+ios177.4.deb' % build.version())
           PY
           python3 tweak/port177.py official.deb
