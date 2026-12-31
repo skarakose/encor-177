@@ -1,0 +1,90 @@
+# reims-vgpu PR #443 + qemu-reims-vgpu PR #38, yalnızca Windows x86_64 arşivi.
+# steelbrain/reims-vgpu release.yml dosyasındaki Windows adımlarından uyarlanmıştır.
+name: Windows x64 (PR build)
+
+on:
+  workflow_dispatch:
+    inputs:
+      reims_sha:
+        description: reims-vgpu commit (PR 443)
+        default: c25da2cf0d02c8e5121334ec80d4e186aebd9f6e
+      qemu_sha:
+        description: qemu-reims-vgpu commit (PR 38)
+        default: 4489a9bd29903a7734835965d0c3a9090d6c3fc0
+  push:
+    paths:
+      - .github/workflows/windows-x64-pr.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build, windows-x86_64
+    runs-on: windows-2025
+    timeout-minutes: 330
+    defaults:
+      run:
+        shell: msys2 {0}
+    env:
+      PLATFORM: windows-x86_64
+      REIMS_SHA: ${{ inputs.reims_sha || 'c25da2cf0d02c8e5121334ec80d4e186aebd9f6e' }}
+      QEMU_SHA: ${{ inputs.qemu_sha || '4489a9bd29903a7734835965d0c3a9090d6c3fc0' }}
+      # QEMU alt projelerini GitLab yerine GitHub aynalarından al
+      GIT_CONFIG_COUNT: 1
+      GIT_CONFIG_KEY_0: url.https://github.com/qemu/.insteadOf
+      GIT_CONFIG_VALUE_0: https://gitlab.com/qemu-project/
+    steps:
+      - name: reims-vgpu (PR 443)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: steelbrain/reims-vgpu
+          ref: ${{ env.REIMS_SHA }}
+          submodules: true
+          persist-credentials: false
+
+      # vendor/qemu'yu PR 38'e al ve yerelde commit'le (push yok);
+      # böylece arşivdeki VERSION ve THIRD-PARTY.txt doğru commit'i gösterir.
+      - name: vendor/qemu (PR 38)
+        shell: bash
+        run: |
+          git -C vendor/qemu fetch --depth 1 origin "$QEMU_SHA"
+          git -C vendor/qemu checkout --detach "$QEMU_SHA"
+          git add vendor/qemu
+          git -c user.name=ci -c user.email=ci@localhost commit -m "vendor/qemu: PR 38"
+          echo "REIMS_VGPU_VERSION=$(.github/release.sh version)" >> "$GITHUB_ENV"
+
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        timeout-minutes: 10
+        with:
+          msystem: CLANG64
+          path-type: inherit
+          update: true
+
+      - name: Build and install
+        timeout-minutes: 90
+        env:
+          REIMS_INSTALL_SKIP_HOST_CHECKS: '1'
+          XDG_DATA_HOME: ${{ runner.temp }}/stage/data
+          XDG_CACHE_HOME: ${{ runner.temp }}/stage/cache
+          CARGO_INSTALL_ROOT: ${{ runner.temp }}/stage/cargo
+        run: .github/release.sh install
+
+      - name: Pack the archive
+        id: pack
+        run: |
+          archive=$(.github/release.sh package "$PLATFORM" "$REIMS_VGPU_VERSION" "$RUNNER_TEMP/stage" "$RUNNER_TEMP/out")
+          echo "archive=$(cygpath -w "$archive")" >> "$GITHUB_OUTPUT"
+
+      - name: Run the archive unpacked
+        env:
+          ARCHIVE: ${{ steps.pack.outputs.archive }}
+        run: .github/release.sh check "$ARCHIVE" "$PLATFORM" "$REIMS_VGPU_VERSION"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-windows-x86_64
+          path: ${{ steps.pack.outputs.archive }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
