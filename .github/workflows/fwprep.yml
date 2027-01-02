@@ -1,0 +1,63 @@
+name: fwprep
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: HTTPS URL of your bootstrap-iphoneos-arm64.tar.zst
+        required: true
+      sha256:
+        description: SHA-256 (leave empty if GitHub can download the URL)
+        required: false
+      size:
+        description: Size in bytes (leave empty if GitHub can download the URL)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: x86sim/iDroid
+          ref: c0d0a7790a44a9fd2b7377501ebee2707ccb3439 # x86sim v0.24.0
+          path: idroid
+
+      - name: Apply patch
+        run: git -C idroid apply ../patches/bootstrap-url.patch
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: idroid/tools/fwprep/go.sum
+
+      - name: Build fwprep
+        env:
+          URL: ${{ inputs.url }}
+          SHA: ${{ inputs.sha256 }}
+          SIZE: ${{ inputs.size }}
+          GOFLAGS: -mod=mod
+        run: |
+          case "$URL" in https://*) ;; *) echo "URL must start with https://"; exit 1 ;; esac
+          case "$URL" in *[[:space:]\'\"]*) echo "URL has spaces or quotes"; exit 1 ;; esac
+          if [ -z "$SHA" ] || [ -z "$SIZE" ]; then
+            curl -fSL --retry 3 -o "$RUNNER_TEMP/bootstrap" "$URL"
+            SHA=$(sha256sum "$RUNNER_TEMP/bootstrap" | cut -d' ' -f1)
+            SIZE=$(stat -c%s "$RUNNER_TEMP/bootstrap")
+          fi
+          echo "url=$URL size=$SIZE sha256=$SHA"
+          mkdir -p out
+          idroid/tools/fwprep/with-apfs.sh build -trimpath \
+            -ldflags "-X 'main.bootstrapURL=$URL' -X main.bootstrapSHA256=$SHA -X main.bootstrapSize=$SIZE" \
+            -o "$GITHUB_WORKSPACE/out/fwprep" .
+          out/fwprep bootstrap list
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fwprep-linux-x86_64
+          path: out/fwprep

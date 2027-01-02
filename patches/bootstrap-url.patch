@@ -1,0 +1,28 @@
+diff --git a/tools/fwprep/bootstrap.go b/tools/fwprep/bootstrap.go
+index 04687077..20830034 100644
+--- a/tools/fwprep/bootstrap.go
++++ b/tools/fwprep/bootstrap.go
+@@ -55,6 +55,23 @@ var bootstrapInputs = []bootstrapInput{
+ 	},
+ }
+ 
++// Set at build time (-ldflags "-X main.bootstrapURL=... -X main.bootstrapSHA256=... -X main.bootstrapSize=...")
++// to take the bootstrap from another server.
++var bootstrapURL, bootstrapSHA256, bootstrapSize string
++
++func init() {
++	if bootstrapURL == "" {
++		return
++	}
++	size, err := strconv.ParseInt(bootstrapSize, 10, 64)
++	if err != nil || size <= 0 || len(bootstrapSHA256) != 64 {
++		panic("fwprep: built with an invalid bootstrap size or SHA-256")
++	}
++	bootstrapInputs[0].url = bootstrapURL
++	bootstrapInputs[0].size = size
++	bootstrapInputs[0].sha256 = strings.ToLower(bootstrapSHA256)
++}
++
+ func bootstrapCmd(args []string) error {
+ 	switch {
+ 	case len(args) == 1 && args[0] == "list":
